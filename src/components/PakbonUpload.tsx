@@ -30,10 +30,19 @@ interface ReviewRow {
 }
 
 interface UnknownLine {
-  ean: string;
+  key: string;
+  ean: string | null;
   articleNumber: string;
   aantal: number | null;
 }
+
+// Artikelnummers vergelijken zonder verschil in hoofdletters/spaties.
+const normalizeArticle = (s: string) => s.trim().toUpperCase().replace(/\s+/g, ' ');
+
+const isPdfFile = (file: File) => file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+const isXlsxFile = (file: File) =>
+  file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+  file.name.toLowerCase().endsWith('.xlsx');
 
 type Status = 'idle' | 'processing' | 'review' | 'error';
 
@@ -61,25 +70,43 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
   const [error, setError] = useState<string | null>(null);
   const [rows, setRows] = useState<ReviewRow[]>([]);
   const [unknown, setUnknown] = useState<UnknownLine[]>([]);
-  // Of de pakbon als tabel (tekstlaag) gelezen is, of via OCR (foto/scan).
-  const [readAsTable, setReadAsTable] = useState(false);
+  // Hoe de pakbon gelezen is: als tabel uit een PDF of Excel, of via OCR (foto/scan).
+  const [readMethod, setReadMethod] = useState<'pdf' | 'xlsx' | 'ocr'>('pdf');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // PDF met echte tekst (packing list uit Excel e.d.): alleen de kolommen Buyer
   // code (EAN) en Cartons Qty (aantal dozen) tellen; Qty/CTN ter controle.
   // Dezelfde EAN kan op meerdere regels/pallets staan: die dozen worden opgeteld.
+  // Excel-pakbon: zelfde aanpak, met kolomkoppen als "Model Name" (artikelnummer)
+  // of "Buyer code" (EAN), "Total CTNS"/"Cartons Qty" en "PCS/CTN"/"Qty/CTN".
   async function readTable(file: File): Promise<boolean> {
-    const { readPdfTextItems, parsePackingList } = await import('../lib/packingList');
-    const lines = parsePackingList(await readPdfTextItems(file));
-    if (!lines || lines.length === 0) return false;
+    const lib = await import('../lib/packingList');
+    const lines = isXlsxFile(file) ? await lib.readPackingListXlsx(file) : lib.parsePackingList(await lib.readPdfTextItems(file));
+    if (!lines || lines.length === 0) {
+      if (isXlsxFile(file)) {
+        throw new Error(
+          'Geen pakbontabel gevonden in dit Excel-bestand. Er moet een kolom met het artikelnummer (bv. "Model Name") of EAN ("Buyer code") en een kolom met het aantal dozen (bv. "Total CTNS") in staan.',
+        );
+      }
+      return false;
+    }
 
-    const byEan = new Map<
+    // Per EAN, of (zonder EAN-kolom) per artikelnummer, samenvoegen.
+    const byKey = new Map<
       string,
-      { cartons: number | null; qtyPerCarton: number | null; articleNumber: string; lines: ReviewRow['pakbonLines'] }
+      {
+        ean: string | null;
+        cartons: number | null;
+        qtyPerCarton: number | null;
+        articleNumber: string;
+        lines: ReviewRow['pakbonLines'];
+      }
     >();
     for (const line of lines) {
-      const existing = byEan.get(line.ean);
-      byEan.set(line.ean, {
+      const key = line.ean ?? `art:${normalizeArticle(line.articleNumber)}`;
+      const existing = byKey.get(key);
+      byKey.set(key, {
+        ean: line.ean,
         cartons: line.cartons === null ? (existing?.cartons ?? null) : (existing?.cartons ?? 0) + line.cartons,
         qtyPerCarton: existing?.qtyPerCarton ?? line.qtyPerCarton,
         articleNumber: existing?.articleNumber || line.articleNumber,
@@ -89,8 +116,10 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
 
     const matched: ReviewRow[] = [];
     const notFound: UnknownLine[] = [];
-    for (const [ean, line] of byEan) {
-      const product = products.find((p) => p.ean.trim() === ean);
+    for (const [key, line] of byKey) {
+      const product = line.ean
+        ? products.find((p) => p.ean.trim() === line.ean)
+        : products.find((p) => normalizeArticle(p.articleNumber) === normalizeArticle(line.articleNumber));
       if (product) {
         matched.push({
           key: product.id,
@@ -100,13 +129,13 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
           pakbonLines: line.lines,
         });
       } else {
-        notFound.push({ ean, articleNumber: line.articleNumber, aantal: line.cartons });
+        notFound.push({ key, ean: line.ean, articleNumber: line.articleNumber, aantal: line.cartons });
       }
     }
 
     setRows(matched);
     setUnknown(notFound);
-    setReadAsTable(true);
+    setReadMethod(isXlsxFile(file) ? 'xlsx' : 'pdf');
     return true;
   }
 
@@ -128,7 +157,7 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
         matched.push({ key: product.id, product, aantal: line.aantal, pakbonQtyPerCarton: null, pakbonLines: [] });
         matchedProductIds.add(product.id);
       } else {
-        notFound.push({ ean: line.ean, articleNumber: '', aantal: line.aantal });
+        notFound.push({ key: line.ean, ean: line.ean, articleNumber: '', aantal: line.aantal });
       }
     }
 
@@ -139,7 +168,7 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
 
     setRows(matched);
     setUnknown(notFound);
-    setReadAsTable(false);
+    setReadMethod('ocr');
   }
 
   async function handleFile(file: File) {
@@ -148,8 +177,7 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
     setProgress(null);
 
     try {
-      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-      const handled = isPdf && (await readTable(file));
+      const handled = (isPdfFile(file) || isXlsxFile(file)) && (await readTable(file));
       if (!handled) await readWithOcr(file);
       setStatus('review');
     } catch (err) {
@@ -200,9 +228,10 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
   return (
     <div className="space-y-4">
       <p className="text-sm text-slate-500 dark:text-slate-400">
-        Upload de pakbon (packing list) van binnengekomen goederen. Bij een PDF met tabel worden alleen de EAN-nummers
-        (Buyer code) en het aantal dozen (Cartons Qty) gebruikt: per doos één sticker. Een foto of scan wordt met
-        tekstherkenning gelezen; controleer de aantallen dan extra goed.
+        Upload de pakbon (packing list) van binnengekomen goederen, als PDF of Excel. Gebruikt worden alleen de
+        EAN-nummers (Buyer code) of, als die er niet zijn, de artikelnummers (bv. Model Name), plus het aantal dozen
+        (Cartons Qty / Total CTNS): per doos één sticker. Een foto of scan wordt met tekstherkenning gelezen;
+        controleer de aantallen dan extra goed.
       </p>
 
       {status === 'idle' && (
@@ -211,12 +240,12 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
             <path d="M12 16V4M12 4l-4 4M12 4l4 4" strokeLinecap="round" strokeLinejoin="round" />
             <path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
-          <span className="text-sm font-medium text-slate-700 dark:text-slate-200">Klik om een PDF of foto te kiezen</span>
-          <span className="text-xs text-slate-400 dark:text-slate-500">PDF, JPG of PNG</span>
+          <span className="text-sm font-medium text-slate-700 dark:text-slate-200">Klik om een PDF, Excel-bestand of foto te kiezen</span>
+          <span className="text-xs text-slate-400 dark:text-slate-500">PDF, Excel (.xlsx), JPG of PNG</span>
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*,application/pdf"
+            accept="image/*,application/pdf,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
             onChange={handleFileInputChange}
             className="hidden"
           />
@@ -256,7 +285,11 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
 
           {rows.length > 0 && (
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              {readAsTable ? 'Gelezen uit de tabel van de PDF' : 'Gelezen met tekstherkenning'}: {rows.length} artikel
+              {readMethod === 'xlsx'
+                ? 'Gelezen uit het Excel-bestand'
+                : readMethod === 'pdf'
+                  ? 'Gelezen uit de tabel van de PDF'
+                  : 'Gelezen met tekstherkenning'}: {rows.length} artikel
               {rows.length === 1 ? '' : 'en'}, {totalStickers} sticker{totalStickers === 1 ? '' : 's'} (één per doos).
             </p>
           )}
@@ -264,14 +297,16 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
           {unknown.length > 0 && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-300">
               <p className="mb-1 font-medium">
-                {unknown.length} onbekend{unknown.length === 1 ? ' EAN-nummer' : 'e EAN-nummers'}: niet gevonden bij je
-                artikelen, hiervoor worden geen stickers gemaakt.
+                {unknown.length} onbeken{unknown.length === 1 ? 'd artikel' : 'de artikelen'}: niet gevonden bij je
+                artikelen (op {unknown.some((u) => u.ean) ? 'EAN' : 'artikelnummer'}), hiervoor worden geen stickers
+                gemaakt.
               </p>
               <ul className="list-inside list-disc space-y-0.5">
                 {unknown.map((u) => (
-                  <li key={u.ean}>
-                    <span className="font-mono">{u.ean}</span>
-                    {u.articleNumber && <span> · {u.articleNumber}</span>}
+                  <li key={u.key}>
+                    {u.ean && <span className="font-mono">{u.ean}</span>}
+                    {u.ean && u.articleNumber && <span> · </span>}
+                    {u.articleNumber && <span className={u.ean ? '' : 'font-mono'}>{u.articleNumber}</span>}
                     {u.aantal !== null && <span> · {u.aantal} {u.aantal === 1 ? 'doos' : 'dozen'}</span>}
                   </li>
                 ))}

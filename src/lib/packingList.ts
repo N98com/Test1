@@ -17,7 +17,9 @@ export interface PdfTextItem {
 }
 
 export interface PackingListRow {
-  ean: string;
+  // EAN als de pakbon een EAN-kolom heeft; anders null en wordt er op
+  // artikelnummer gematcht.
+  ean: string | null;
   cartons: number | null;
   qtyPerCarton: number | null;
   articleNumber: string;
@@ -147,4 +149,83 @@ export async function readPdfTextItems(file: File): Promise<PdfTextItem[]> {
     }
   }
   return items;
+}
+
+// ============ Excel (.xlsx) ============
+// Kolomkoppen die we herkennen (kleine letters, spaties samengevoegd). Een
+// pakbon met een EAN-kolom wordt op EAN gelezen; anders op artikelnummer.
+const EAN_HEADERS = ['buyer code', 'ean', 'ean code', 'ean-code', 'barcode'];
+const ARTICLE_HEADERS = [
+  'model name', 'model', 'buyer art.no.', 'buyer art.no', 'art.no.', 'art.no', 'article', 'article no.',
+  'article number', 'artikel', 'artikelnummer', 'artikelnr.', 'item', 'item no.', 'item no',
+];
+const CARTONS_HEADERS = ['total ctns', 'cartons qty', 'ctns', 'cartons', 'total cartons', 'ctn qty', 'aantal dozen', 'dozen'];
+const QTY_PER_CARTON_HEADERS = ['pcs/ctn', 'qty/ctn', 'pcs per ctn', 'qty per ctn', 'stuks per doos', 'st/doos'];
+
+const cellText = (value: unknown) => (value === null || value === undefined ? '' : String(value).trim());
+
+function toCount(value: unknown): number | null {
+  const n = Number(cellText(value));
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+// Rijen van één werkblad. Zoekt de kopregel (met een artikel- of EAN-kolom én
+// een kolom met het aantal dozen) en leest alle rijen eronder. Geeft null als
+// er geen herkenbare kopregel is.
+export function parsePackingListSheet(rows: unknown[][]): PackingListRow[] | null {
+  const findColumn = (header: unknown[], names: string[]) =>
+    header.findIndex((cell) => names.includes(normalize(cellText(cell))));
+
+  for (let h = 0; h < rows.length; h += 1) {
+    const header = rows[h] ?? [];
+    const eanCol = findColumn(header, EAN_HEADERS);
+    const articleCol = findColumn(header, ARTICLE_HEADERS);
+    const cartonsCol = findColumn(header, CARTONS_HEADERS);
+    if (cartonsCol === -1 || (eanCol === -1 && articleCol === -1)) continue;
+    const qtyCol = findColumn(header, QTY_PER_CARTON_HEADERS);
+
+    const result: PackingListRow[] = [];
+    for (const row of rows.slice(h + 1)) {
+      const ean = eanCol === -1 ? '' : cellText(row[eanCol]).replace(/\s/g, '');
+      const articleNumber = articleCol === -1 ? '' : cellText(row[articleCol]);
+      // Lege regels en bv. een totaalregel onderaan (zonder artikel/EAN) overslaan.
+      if (eanCol !== -1 ? !/^\d{8,14}$/.test(ean) : !articleNumber) continue;
+      result.push({
+        ean: eanCol === -1 ? null : ean,
+        cartons: toCount(row[cartonsCol]),
+        qtyPerCarton: qtyCol === -1 ? null : toCount(row[qtyCol]),
+        articleNumber,
+      });
+    }
+    return result;
+  }
+  return null;
+}
+
+// Alle werkbladen van een .xlsx-bestand; null als geen enkel blad een
+// herkenbare pakbontabel bevat.
+export async function readPackingListXlsx(file: File): Promise<PackingListRow[] | null> {
+  let readXlsxFile: typeof import('read-excel-file/browser').default;
+  try {
+    readXlsxFile = (await import('read-excel-file/browser')).default;
+  } catch {
+    throw new Error('Kon de Excel-verwerking niet laden. Controleer je internetverbinding en probeer opnieuw.');
+  }
+
+  let sheets;
+  try {
+    sheets = await readXlsxFile(file);
+  } catch {
+    throw new Error('Dit Excel-bestand kon niet geopend worden. Gebruik een .xlsx-bestand (geen oud .xls).');
+  }
+
+  let found = false;
+  const result: PackingListRow[] = [];
+  for (const sheet of sheets) {
+    const rows = parsePackingListSheet(sheet.data as unknown[][]);
+    if (!rows) continue;
+    found = true;
+    result.push(...rows);
+  }
+  return found ? result : null;
 }
