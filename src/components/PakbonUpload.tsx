@@ -227,13 +227,6 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
 
   return (
     <div className="space-y-4">
-      <p className="text-sm text-slate-500 dark:text-slate-400">
-        Upload de pakbon (packing list) van binnengekomen goederen, als PDF of Excel. Gebruikt worden alleen de
-        EAN-nummers (Buyer code) of, als die er niet zijn, de artikelnummers (bv. Model Name), plus het aantal dozen
-        (Cartons Qty / Total CTNS): per doos één sticker. Een foto of scan wordt met tekstherkenning gelezen;
-        controleer de aantallen dan extra goed.
-      </p>
-
       {status === 'idle' && (
         <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 p-10 text-center hover:border-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:hover:border-slate-600">
           <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-slate-400 dark:text-slate-500">
