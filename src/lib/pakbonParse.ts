@@ -112,14 +112,24 @@ export interface InvoiceLine<T extends InvoiceProduct> {
   piecesUncertain: boolean;
 }
 
-// Een aantal in stuks, Nederlandse notatie ("1.000" = 1000), gevolgd door een
-// eenheid als "Stuk(s)"/"st"/"pcs" (OCR maakt van "Stuks" soms "Stul" of "Stu").
-// Begint nooit met een 0: "000" is een verminkt getal, geen aantal.
-const PIECES_RE = /(?<![\w.,])([1-9]\d{0,2}(?:\.\d{3})+|[1-9]\d*)\s*(?:stu\w*|stk|st\.?|pcs|pieces)(?!\w)/i;
+// Een aantal in stuks, Nederlandse notatie ("1.000" = 1000; OCR leest de punt
+// soms als komma: "1,000"), gevolgd door een eenheid als "Stuk(s)"/"st"/"pcs"
+// (OCR maakt van "Stuks" ook "Stul", "Stu" of "5tuk"). Letters er direct vóór
+// mogen ("REW1.000 Stuk"). Begint nooit met een 0: "000" is verminkt, geen aantal.
+const QUANTITY = String.raw`[1-9]\d{0,2}(?:[.,]\d{3})+(?!\d)|[1-9]\d*`;
+const PIECES_RE = new RegExp(String.raw`(?<![\d.,])(${QUANTITY})\s*(?:[s5]t[uv]\w*|stk|st\.?|pcs|pieces)(?!\w)`, 'i');
+// Los aantal (zonder eenheid), maar geen bedrag met 2 decimalen ("1,25").
+const LOOSE_QUANTITY_RE = new RegExp(String.raw`(?<![\d.,])(${QUANTITY})(?![\d]|[.,]\d)`);
+// Een aantal met duizendtal-scheiding direct na de omschrijving: "...bulb) 1.000".
+const QTY_AFTER_DESCRIPTION_RE = /\)\s*\S{0,4}?[1-9]\d{0,2}[.,]\d{3}(?!\d)/;
+
+const parseQuantity = (s: string) => parseInt(s.replace(/[.,]/g, ''), 10);
 
 // Factuur/pakbon waarop per regel het artikelnummer staat (aan het begin van de
 // omschrijving) en het TOTAAL aantal stuks i.p.v. het aantal dozen. Herkend aan
-// regels met een aantal gevolgd door "Stuk(s)". Geeft null als het document er
+// regels met een aantal gevolgd door "Stuk(s)", aan de kolomkoppen
+// "Omschrijving"/"Aantal", of aan meerdere regels met een aantal als "1.000"
+// direct na de omschrijving tussen haakjes. Geeft null als het document er
 // niet zo uitziet. Het aantal dozen rekent de aanroeper uit met het aantal per
 // doos van het artikel.
 export function parseInvoiceText<T extends InvoiceProduct>(
@@ -127,7 +137,11 @@ export function parseInvoiceText<T extends InvoiceProduct>(
   products: T[],
 ): { lines: InvoiceLine<T>[]; unmatched: string[] } | null {
   const lines = text.split(/\r?\n/);
-  if (!lines.some((l) => PIECES_RE.test(l))) return null;
+  const looksLikeInvoice =
+    lines.some((l) => PIECES_RE.test(l)) ||
+    /\b(omschrijving|aantal)\b/i.test(text) ||
+    lines.filter((l) => QTY_AFTER_DESCRIPTION_RE.test(l)).length >= 2;
+  if (!looksLikeInvoice) return null;
 
   // Langste artikelnummers eerst, zodat bv. "15-100002" niet als "15-10000" matcht.
   const byLength = [...products].sort((a, b) => b.articleNumber.length - a.articleNumber.length);
@@ -171,15 +185,15 @@ export function parseInvoiceText<T extends InvoiceProduct>(
     }
 
     const piecesMatch = line.match(PIECES_RE);
-    let pieces = piecesMatch ? parseInt(piecesMatch[1].replace(/\./g, ''), 10) : null;
+    let pieces = piecesMatch ? parseQuantity(piecesMatch[1]) : null;
     let piecesUncertain = false;
     // Geen "Stuk" gelezen: neem dan het eerste getal ná de omschrijving (na de
     // laatste ")"), mits het geen bedrag met decimalen is ("1,25").
     if (pieces === null) {
       const afterDescription = line.slice(line.lastIndexOf(')') + 1);
-      const loose = afterDescription.match(/(?<!\d)([1-9]\d{0,2}(?:\.\d{3})+|[1-9]\d*)(?![\d,])/);
+      const loose = afterDescription.match(LOOSE_QUANTITY_RE);
       if (line.includes(')') && loose) {
-        pieces = parseInt(loose[1].replace(/\./g, ''), 10);
+        pieces = parseQuantity(loose[1]);
         piecesUncertain = true;
       }
     }
