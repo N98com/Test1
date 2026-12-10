@@ -47,17 +47,23 @@ function preprocessToCanvas(source: CanvasImageSource, sourceWidth: number, sour
   return canvas;
 }
 
+// Via een <img> i.p.v. createImageBitmap: telefoonfoto's (vooral iPhone) worden
+// vaak liggend opgeslagen met een EXIF-markering "draai 90°". Een <img> past die
+// markering in alle moderne browsers toe, createImageBitmap niet overal (Safari).
+// Zonder die draaiing leest de tekstherkenning een liggende foto en vindt niets.
 async function imageFileToCanvas(file: File): Promise<HTMLCanvasElement> {
-  let bitmap: ImageBitmap;
+  const url = URL.createObjectURL(file);
   try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    throw new Error('Deze afbeelding kon niet geopend worden. Probeer een andere foto (JPG of PNG).');
-  }
-  try {
-    return preprocessToCanvas(bitmap, bitmap.width, bitmap.height);
+    const img = new Image();
+    img.src = url;
+    try {
+      await img.decode();
+    } catch {
+      throw new Error('Deze afbeelding kon niet geopend worden. Probeer een andere foto (JPG of PNG).');
+    }
+    return preprocessToCanvas(img, img.naturalWidth, img.naturalHeight);
   } finally {
-    bitmap.close();
+    URL.revokeObjectURL(url);
   }
 }
 

@@ -192,7 +192,13 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
             pakbonLines: [],
             pieces: line.pieces,
             ...boxes,
-            check: [line.fuzzy ? 'Artikelnummer niet precies gelezen, controleer het artikel' : '', boxes.check ?? '']
+            check: [
+              line.fuzzy ? 'Artikelnummer niet precies gelezen, controleer het artikel' : '',
+              line.piecesUncertain && line.pieces !== null
+                ? `Aantal onzeker gelezen (${line.pieces.toLocaleString('nl-NL')} stuks), controleer`
+                : '',
+              boxes.check ?? '',
+            ]
               .filter(Boolean)
               .join('. '),
           };
