@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import type { Company, Product } from '../types';
 import { CompanyBadge } from './CompanyBadge';
-import { parsePakbonText, matchProductsByArticleNumber } from '../lib/pakbonParse';
+import { parsePakbonText, matchProductsByArticleNumber, parseInvoiceText } from '../lib/pakbonParse';
 import type { PakbonOcrProgress } from '../lib/pakbonOcr';
 
 export interface PakbonApplyMatch {
@@ -27,6 +27,13 @@ interface ReviewRow {
   pakbonQtyPerCarton: number | null;
   // De afzonderlijke pakbonregels van dit artikel (bij dubbele regels > 1).
   pakbonLines: { cartons: number | null; qtyPerCarton: number | null }[];
+  // Factuur met alleen het totaal aantal stuks: het aantal dozen is daaruit
+  // berekend met het aantal per doos van het artikel (zie boxesFromPieces).
+  pieces?: number | null;
+  // Waarom deze regel nagekeken moet worden; leeg = in orde.
+  check?: string;
+  // Aantal dozen kon niet bepaald worden: eerst zelf invullen voor het genereren.
+  needsInput?: boolean;
 }
 
 interface UnknownLine {
@@ -34,6 +41,21 @@ interface UnknownLine {
   ean: string | null;
   articleNumber: string;
   aantal: number | null;
+}
+
+// Aantal dozen uit het totaal aantal stuks (factuur) en het aantal per doos van
+// het artikel. Gaat het niet precies op, dan naar boven afronden en melden.
+function boxesFromPieces(product: Product, pieces: number | null): Pick<ReviewRow, 'aantal' | 'check' | 'needsInput'> {
+  if (pieces === null) return { aantal: 1, check: 'Aantal niet gelezen, vul het aantal dozen in', needsInput: true };
+  if (product.variableUnits) {
+    return { aantal: 1, check: 'Variabel aantal per doos, vul het aantal dozen in', needsInput: true };
+  }
+  const boxes = pieces / product.unitsPerBox;
+  if (Number.isInteger(boxes)) return { aantal: Math.max(1, boxes) };
+  return {
+    aantal: Math.ceil(boxes),
+    check: `${pieces} stuks ÷ ${product.unitsPerBox} per doos gaat niet precies op, afgerond naar ${Math.ceil(boxes)} dozen`,
+  };
 }
 
 // Artikelnummers vergelijken zonder verschil in hoofdletters/spaties.
@@ -100,6 +122,7 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
         qtyPerCarton: number | null;
         articleNumber: string;
         lines: ReviewRow['pakbonLines'];
+        pieces?: number | null;
       }
     >();
     for (const line of lines) {
@@ -111,6 +134,12 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
         qtyPerCarton: existing?.qtyPerCarton ?? line.qtyPerCarton,
         articleNumber: existing?.articleNumber || line.articleNumber,
         lines: [...(existing?.lines ?? []), { cartons: line.cartons, qtyPerCarton: line.qtyPerCarton }],
+        pieces:
+          line.pieces === undefined
+            ? existing?.pieces
+            : line.pieces === null || existing?.pieces === null
+              ? null
+              : (existing?.pieces ?? 0) + line.pieces,
       });
     }
 
@@ -127,6 +156,10 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
           aantal: line.cartons ?? 1,
           pakbonQtyPerCarton: line.qtyPerCarton,
           pakbonLines: line.lines,
+          // Factuur (alleen stuks): aantal dozen zelf uitrekenen.
+          ...(line.cartons === null && line.pieces !== undefined
+            ? { pieces: line.pieces, ...boxesFromPieces(product, line.pieces) }
+            : {}),
         });
       } else {
         notFound.push({ key, ean: line.ean, articleNumber: line.articleNumber, aantal: line.cartons });
@@ -143,6 +176,32 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
   async function readWithOcr(file: File) {
     const { extractPakbonText } = await import('../lib/pakbonOcr');
     const text = await extractPakbonText(file, setProgress);
+
+    // Factuur met per regel artikelnummer + totaal aantal stuks. Alleen als er
+    // geen bekende EAN's op staan: een EAN-pakbon blijft op EAN gelezen worden.
+    const invoice = parseInvoiceText(text, products);
+    const hasKnownEans = parsePakbonText(text).some((line) => products.some((p) => p.ean.trim() === line.ean));
+    if (invoice && invoice.lines.length > 0 && !hasKnownEans) {
+      setRows(
+        invoice.lines.map((line) => {
+          const boxes = boxesFromPieces(line.product, line.pieces);
+          return {
+            key: line.product.id,
+            product: line.product,
+            pakbonQtyPerCarton: null,
+            pakbonLines: [],
+            pieces: line.pieces,
+            ...boxes,
+            check: [line.fuzzy ? 'Artikelnummer niet precies gelezen, controleer het artikel' : '', boxes.check ?? '']
+              .filter(Boolean)
+              .join('. '),
+          };
+        }),
+      );
+      setUnknown(invoice.unmatched.map((token) => ({ key: token, ean: null, articleNumber: token, aantal: null })));
+      setReadMethod('ocr');
+      return;
+    }
 
     // Niet elke pakbon heeft EAN's - sommige leveranciers gebruiken alleen hun eigen
     // model-/artikelnummer. Probeer daarom eerst op EAN te matchen, en zoek voor de
@@ -192,7 +251,9 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
   }
 
   function updateAantal(index: number, aantal: number) {
-    setRows((prev) => prev.map((row, i) => (i === index ? { ...row, aantal: Math.max(1, aantal) } : row)));
+    setRows((prev) =>
+      prev.map((row, i) => (i === index ? { ...row, aantal: Math.max(1, aantal), needsInput: false } : row)),
+    );
   }
 
   function removeRow(index: number) {
@@ -224,6 +285,8 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
   const mismatches = rows.filter(qtyMismatch);
   const mixed = rows.filter(mixedQtyPerCarton);
   const totalStickers = rows.reduce((sum, r) => sum + r.aantal, 0);
+  const toCheck = rows.filter((r) => r.check);
+  const needsInput = rows.filter((r) => r.needsInput);
 
   return (
     <div className="space-y-4">
@@ -307,6 +370,19 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
             </div>
           )}
 
+          {toCheck.length > 0 && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-300">
+              <p className="mb-1 font-medium">Controleer {toCheck.length === 1 ? 'dit artikel' : `deze ${toCheck.length} artikelen`}:</p>
+              <ul className="list-inside list-disc space-y-0.5">
+                {toCheck.map((r) => (
+                  <li key={r.key}>
+                    {r.product.articleNumber}: {r.check}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {mixed.length > 0 && (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/10 dark:text-amber-300">
               <p className="mb-1 font-medium">
@@ -379,8 +455,14 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
                           min={1}
                           value={row.aantal}
                           onChange={(e) => updateAantal(i, Number(e.target.value) || 1)}
-                          className="input w-20 text-right"
+                          className={`input w-20 text-right ${row.needsInput ? 'border-red-400 dark:border-red-400' : ''}`}
                         />
+                        {row.pieces != null && (
+                          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                            {row.pieces.toLocaleString('nl-NL')} st
+                            {!row.product.variableUnits && ` ÷ ${row.product.unitsPerBox}`}
+                          </p>
+                        )}
                         {row.pakbonLines.length > 1 && (
                           <p
                             className={`mt-1 text-xs ${mixedQtyPerCarton(row) ? 'font-semibold text-amber-700 dark:text-amber-300' : 'text-slate-500 dark:text-slate-400'}`}
@@ -407,11 +489,17 @@ export function PakbonUpload({ products, companies, onApply, batchOptions }: Pro
 
           {rows.length > 0 && batchOptions}
 
+          {needsInput.length > 0 && (
+            <p className="text-sm text-red-700 dark:text-red-300">
+              Vul eerst het aantal dozen in bij {needsInput.map((r) => r.product.articleNumber).join(', ')}.
+            </p>
+          )}
+
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => handleApply(true)}
-              disabled={rows.length === 0}
+              disabled={rows.length === 0 || needsInput.length > 0}
               className="rounded-lg bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-slate-300"
             >
               Stickers genereren

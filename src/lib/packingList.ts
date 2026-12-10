@@ -23,6 +23,9 @@ export interface PackingListRow {
   cartons: number | null;
   qtyPerCarton: number | null;
   articleNumber: string;
+  // Totaal aantal stuks, bij een factuur zonder aantal dozen (kolom "Aantal").
+  // Het aantal dozen rekent de app dan zelf uit met het aantal per doos.
+  pieces?: number | null;
 }
 
 const COLUMN_EAN = 'buyer code';
@@ -66,7 +69,14 @@ export function parsePackingList(items: PdfTextItem[]): PackingListRow[] | null 
   for (const page of pages) {
     const pageItems = items.filter((i) => i.page === page && i.str.trim());
     const eanHeader = pageItems.find((i) => normalize(i.str) === COLUMN_EAN);
-    if (!eanHeader) continue;
+    if (!eanHeader) {
+      const invoiceRows = parseInvoicePage(pageItems);
+      if (invoiceRows) {
+        foundHeader = true;
+        result.push(...invoiceRows);
+      }
+      continue;
+    }
     foundHeader = true;
 
     // Alle koppen op (ongeveer) dezelfde hoogte als "Buyer code".
@@ -117,6 +127,48 @@ export function parsePackingList(items: PdfTextItem[]): PackingListRow[] | null 
   }
 
   return foundHeader ? result : null;
+}
+
+// Factuur-layout: kolommen "Omschrijving" (begint met het artikelnummer) en
+// "Aantal" (totaal aantal stuks, Nederlandse notatie "1.000"). Regels zonder
+// artikelnummer, zoals "30% voorschot - Factuur 0236", worden overgeslagen.
+function parseInvoicePage(pageItems: PdfTextItem[]): PackingListRow[] | null {
+  const descHeader = pageItems.find((i) => normalize(i.str) === 'omschrijving');
+  const qtyHeader = pageItems.find((i) => normalize(i.str) === 'aantal');
+  if (!descHeader || !qtyHeader) return null;
+
+  const headers = pageItems.filter((i) => Math.abs(i.y - descHeader.y) <= 8);
+  const columnOf = (item: PdfTextItem) => {
+    let nearest = headers[0];
+    for (const h of headers) {
+      if (Math.abs(centerX(h) - centerX(item)) < Math.abs(centerX(nearest) - centerX(item))) nearest = h;
+    }
+    return normalize(nearest.str);
+  };
+  const body = pageItems.filter((i) => i.y < descHeader.y - 4);
+
+  const articleToken = (i: PdfTextItem) => i.str.trim().match(/^[A-Za-z0-9][A-Za-z0-9./-]*/)?.[0] ?? '';
+  const rowItems = body.filter((i) => {
+    const token = articleToken(i);
+    return columnOf(i) === 'omschrijving' && /\d/.test(token) && /[-./]/.test(token);
+  });
+  const quantities = nearestPerRow(
+    rowItems,
+    body.filter((i) => columnOf(i) === 'aantal' && /^(\d{1,3}(\.\d{3})+|\d+)$/.test(i.str.trim())),
+  );
+
+  return [...rowItems]
+    .sort((a, b) => b.y - a.y)
+    .map((row) => {
+      const qty = quantities.get(row);
+      return {
+        ean: null,
+        articleNumber: articleToken(row),
+        cartons: null,
+        qtyPerCarton: null,
+        pieces: qty ? parseInt(qty.str.trim().replace(/\./g, ''), 10) : null,
+      };
+    });
 }
 
 // Alle tekststukjes uit een PDF, met positie. Leeg bij een gescande PDF (alleen

@@ -95,3 +95,78 @@ function extractBoxCount(line: string, unitsPerBox: number): number {
   if (shortNumbers.length === 1) return parseInt(shortNumbers[0], 10) || 1;
   return 1;
 }
+
+export interface InvoiceProduct {
+  id: string;
+  articleNumber: string;
+}
+
+export interface InvoiceLine<T extends InvoiceProduct> {
+  product: T;
+  // Totaal aantal stuks; null als het aantal niet (betrouwbaar) gelezen kon worden.
+  pieces: number | null;
+  // Artikelnummer niet letterlijk gevonden maar afgeleid (bv. "6-100019" -> 06-100019).
+  fuzzy: boolean;
+}
+
+// Een aantal in stuks, Nederlandse notatie ("1.000" = 1000), gevolgd door een
+// eenheid als "Stuk(s)"/"st"/"pcs" (OCR maakt van "Stuks" soms "Stul" of "Stu").
+const PIECES_RE = /(?<![\w.,])(\d{1,3}(?:\.\d{3})+|\d+)\s*(?:stu\w*|stk|st\.?|pcs|pieces)(?!\w)/i;
+
+// Factuur/pakbon waarop per regel het artikelnummer staat (aan het begin van de
+// omschrijving) en het TOTAAL aantal stuks i.p.v. het aantal dozen. Herkend aan
+// regels met een aantal gevolgd door "Stuk(s)". Geeft null als het document er
+// niet zo uitziet. Het aantal dozen rekent de aanroeper uit met het aantal per
+// doos van het artikel.
+export function parseInvoiceText<T extends InvoiceProduct>(
+  text: string,
+  products: T[],
+): { lines: InvoiceLine<T>[]; unmatched: string[] } | null {
+  const lines = text.split(/\r?\n/);
+  if (!lines.some((l) => PIECES_RE.test(l))) return null;
+
+  // Langste artikelnummers eerst, zodat bv. "15-100002" niet als "15-10000" matcht.
+  const byLength = [...products].sort((a, b) => b.articleNumber.length - a.articleNumber.length);
+  const result = new Map<string, InvoiceLine<T>>();
+  // Regels met een aantal stuks waarvan het artikel niet (eenduidig) herkend is.
+  const unmatched: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const normalizedLine = normalizeArticleCode(line);
+    let product = byLength.find((p) => {
+      const article = normalizeArticleCode(p.articleNumber);
+      return article.length >= 3 && normalizedLine.startsWith(article);
+    });
+    let fuzzy = false;
+
+    // OCR laat soms het eerste teken weg ("6-100019"): accepteer dat alleen als
+    // precies één artikel op dit stuk eindigt.
+    if (!product) {
+      const token = line.match(/^[A-Za-z0-9][A-Za-z0-9./-]*/)?.[0] ?? '';
+      if (token.length >= 6 && /\d/.test(token)) {
+        const candidates = products.filter((p) => normalizeArticleCode(p.articleNumber).endsWith(normalizeArticleCode(token)));
+        if (candidates.length === 1) {
+          product = candidates[0];
+          fuzzy = true;
+        }
+      }
+    }
+    if (!product) {
+      const token = line.match(/^[A-Za-z0-9][A-Za-z0-9./-]*/)?.[0] ?? '';
+      if (PIECES_RE.test(line) && /\d/.test(token) && /[-./]/.test(token)) unmatched.push(token);
+      continue;
+    }
+
+    const piecesMatch = line.match(PIECES_RE);
+    const pieces = piecesMatch ? parseInt(piecesMatch[1].replace(/\./g, ''), 10) : null;
+    const existing = result.get(product.id);
+    result.set(product.id, {
+      product,
+      pieces: existing ? (existing.pieces === null || pieces === null ? null : existing.pieces + pieces) : pieces,
+      fuzzy: (existing?.fuzzy ?? false) || fuzzy,
+    });
+  }
+
+  return { lines: [...result.values()], unmatched };
+}
