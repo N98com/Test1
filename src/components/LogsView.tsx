@@ -16,6 +16,7 @@ const ACTION_LABELS: Record<string, string> = {
   product_created: 'Artikel aangemaakt',
   product_updated: 'Artikel gewijzigd',
   product_deleted: 'Artikel verwijderd',
+  product_restored: 'Artikel teruggezet',
   stickers_printed: 'Stickers geprint',
   account_created: 'Account aangemaakt',
   role_changed: 'Rol gewijzigd',
@@ -55,6 +56,7 @@ function detailLines(row: LogRow): string[] {
   switch (row.action) {
     case 'product_created':
       return [`${show(d.description)}`, `EAN ${show(d.ean)} · ${d.variable_units ? 'variabel aantal' : `${show(d.units_per_box)} st/doos`}`];
+    case 'product_restored':
     case 'product_deleted':
       return [`${show(d.description)}`, `EAN ${show(d.ean)}`];
     case 'product_updated': {

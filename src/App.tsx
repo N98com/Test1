@@ -17,9 +17,11 @@ import { Barcodes } from './components/Barcodes';
 import { AccountsAdmin } from './components/AccountsAdmin';
 import { AccountSettingsDialog } from './components/AccountSettingsDialog';
 import { LogsView } from './components/LogsView';
+import { DeletedProductsView } from './components/DeletedProductsView';
+import { downloadProductsCsv } from './lib/productsCsv';
 import type { Profile } from './types';
 
-type Tab = 'overview' | 'intake' | 'outtake' | 'warehouses' | 'products' | 'stickers' | 'addressLabel' | 'barcodes' | 'accounts' | 'logs';
+type Tab = 'overview' | 'intake' | 'outtake' | 'warehouses' | 'products' | 'stickers' | 'addressLabel' | 'barcodes' | 'accounts' | 'logs' | 'deleted';
 
 // De tool wordt nu alleen gebruikt voor productbeheer en stickers, niet meer voor
 // voorraadbeheer. Deze tabs zijn tijdelijk uit de navigatie gehaald op verzoek, zonder de
@@ -36,16 +38,23 @@ function SettingsMenu({
   theme,
   onToggleTheme,
   isAdmin,
+  isOwner,
   onOpenAccounts,
   onOpenLogs,
+  onOpenDeleted,
+  onExportProducts,
   onOpenBarcodes,
   onOpenAccountSettings,
 }: {
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   isAdmin: boolean;
+  // Eigenaar van de tool: alleen die ziet "Verwijderde producten" en de export.
+  isOwner: boolean;
   onOpenAccounts: () => void;
   onOpenLogs: () => void;
+  onOpenDeleted: () => void;
+  onExportProducts: () => void;
   onOpenBarcodes: () => void;
   onOpenAccountSettings: () => void;
 }) {
@@ -149,6 +158,38 @@ function SettingsMenu({
               Logs
             </button>
           )}
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenDeleted();
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+                <path d="M10 11v5M14 11v5" />
+              </svg>
+              Verwijderde producten
+            </button>
+          )}
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => {
+                onExportProducts();
+                setOpen(false);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 3v12M12 15l-4-4M12 15l4-4" />
+                <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+              </svg>
+              Producten exporteren (CSV)
+            </button>
+          )}
 
           <hr className="my-3 border-slate-200 dark:border-slate-700" />
           <button
@@ -238,8 +279,11 @@ function AuthenticatedApp({
               theme={theme}
               onToggleTheme={toggleTheme}
               isAdmin={isAdmin}
+              isOwner={profile.isOwner}
               onOpenAccounts={() => setTab('accounts')}
               onOpenLogs={() => setTab('logs')}
+              onOpenDeleted={() => setTab('deleted')}
+              onExportProducts={() => downloadProductsCsv(products, companies)}
               onOpenBarcodes={() => setTab('barcodes')}
               onOpenAccountSettings={() => setAccountSettingsOpen(true)}
             />
@@ -338,6 +382,12 @@ function AuthenticatedApp({
                 <>
                   <h2 className="mb-4 text-base font-semibold text-slate-900 dark:text-slate-100">Logs</h2>
                   <LogsView />
+                </>
+              )}
+              {tab === 'deleted' && profile.isOwner && (
+                <>
+                  <h2 className="mb-4 text-base font-semibold text-slate-900 dark:text-slate-100">Verwijderde producten</h2>
+                  <DeletedProductsView />
                 </>
               )}
             </>
