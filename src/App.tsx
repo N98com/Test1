@@ -18,10 +18,10 @@ import { AccountsAdmin } from './components/AccountsAdmin';
 import { AccountSettingsDialog } from './components/AccountSettingsDialog';
 import { LogsView } from './components/LogsView';
 import { DeletedProductsView } from './components/DeletedProductsView';
-import { downloadProductsCsv } from './lib/productsCsv';
+import { ProductExport } from './components/ProductExport';
 import type { Profile } from './types';
 
-type Tab = 'overview' | 'intake' | 'outtake' | 'warehouses' | 'products' | 'stickers' | 'addressLabel' | 'barcodes' | 'accounts' | 'logs' | 'deleted';
+type Tab = 'overview' | 'intake' | 'outtake' | 'warehouses' | 'products' | 'stickers' | 'addressLabel' | 'barcodes' | 'accounts' | 'logs' | 'deleted' | 'export';
 
 // De tool wordt nu alleen gebruikt voor productbeheer en stickers, niet meer voor
 // voorraadbeheer. Deze tabs zijn tijdelijk uit de navigatie gehaald op verzoek, zonder de
@@ -283,7 +283,7 @@ function AuthenticatedApp({
               onOpenAccounts={() => setTab('accounts')}
               onOpenLogs={() => setTab('logs')}
               onOpenDeleted={() => setTab('deleted')}
-              onExportProducts={() => downloadProductsCsv(products, companies)}
+              onExportProducts={() => setTab('export')}
               onOpenBarcodes={() => setTab('barcodes')}
               onOpenAccountSettings={() => setAccountSettingsOpen(true)}
             />
@@ -388,6 +388,12 @@ function AuthenticatedApp({
                 <>
                   <h2 className="mb-4 text-base font-semibold text-slate-900 dark:text-slate-100">Verwijderde producten</h2>
                   <DeletedProductsView />
+                </>
+              )}
+              {tab === 'export' && profile.isOwner && (
+                <>
+                  <h2 className="mb-4 text-base font-semibold text-slate-900 dark:text-slate-100">Producten exporteren</h2>
+                  <ProductExport products={products} companies={companies} />
                 </>
               )}
             </>
